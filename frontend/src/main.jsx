@@ -1,0 +1,399 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { AlertTriangle, ArrowLeft, Bot, Brain, FileText, Languages, Loader2, MessageCircle, Scale, Send, ShieldCheck, Sparkles, UploadCloud } from "lucide-react";
+import { analyzePdf, askQuestion, explainLike15 } from "./services/api";
+import "./styles.css";
+
+const STORAGE_KEY = "nyayaai-session";
+
+const starterPrompts = [
+  "What are my rights?",
+  "What are the risks?",
+  "Explain this in Bengali.",
+  "Summarize this agreement.",
+];
+
+function loadStoredSession() {
+  try {
+    return JSON.parse(sessionStorage.getItem(STORAGE_KEY)) || null;
+  } catch {
+    return null;
+  }
+}
+
+function App() {
+  const [route, setRoute] = useState(() => window.location.pathname);
+  const [session, setSession] = useState(loadStoredSession);
+  const [chatHistory, setChatHistory] = useState([]);
+
+  useEffect(() => {
+    const onPop = () => setRoute(window.location.pathname);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  useEffect(() => {
+    if (session) {
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+    }
+  }, [session]);
+
+  const navigate = (path) => {
+    window.history.pushState({}, "", path);
+    setRoute(path);
+  };
+
+  const appState = useMemo(
+    () => ({ session, setSession, chatHistory, setChatHistory, navigate }),
+    [session, chatHistory]
+  );
+
+  if (route === "/analysis") {
+    return <AnalysisPage {...appState} />;
+  }
+
+  if (route === "/chat") {
+    return <ChatPage {...appState} />;
+  }
+
+  return <UploadPage {...appState} />;
+}
+
+function Navbar({ navigate, hasDocument }) {
+  return (
+    <nav className="navbar">
+      <button className="brand" onClick={() => navigate("/")}>
+        <span className="brand-mark"><Scale size={22} /></span>
+        <span>NyayaAI</span>
+      </button>
+      <div className="nav-actions">
+        {hasDocument && (
+          <button className="ghost-btn" onClick={() => navigate("/analysis")}>
+            <FileText size={18} /> Analysis
+          </button>
+        )}
+        <button className="primary-btn" onClick={() => navigate("/chat")}>
+          <Bot size={18} /> AI Chatbot
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+function UploadPage({ session, setSession, navigate }) {
+  const [dragging, setDragging] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const handleFile = async (file) => {
+    if (!file) return;
+    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+      setError("Please upload a PDF legal document.");
+      return;
+    }
+
+    setError("");
+    setLoading(true);
+    try {
+      const result = await analyzePdf(file);
+      setSession(result);
+      navigate("/analysis");
+    } catch (err) {
+      setError(err.message || "Could not analyze the document.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <main className="app-shell">
+      <Navbar navigate={navigate} hasDocument={Boolean(session)} />
+      <section className="hero-grid">
+        <div className="hero-copy">
+          <div className="eyebrow"><Sparkles size={16} /> AI legal clarity for citizens</div>
+          <h1>Understand Legal Documents in Your Own Language</h1>
+          <p>Upload legal notices, agreements, FIRs and court documents and get simple AI-powered explanations.</p>
+          <div className="trust-row">
+            <span><ShieldCheck size={16} /> Plain-language summaries</span>
+            <span><Languages size={16} /> English, हिन्दी, বাংলা</span>
+            <span><MessageCircle size={16} /> Chat with your document</span>
+          </div>
+        </div>
+
+        <div
+          className={`upload-panel ${dragging ? "is-dragging" : ""}`}
+          onDragOver={(event) => {
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragging(false);
+            handleFile(event.dataTransfer.files?.[0]);
+          }}
+        >
+          <div className="upload-orbit">
+            {loading ? <Loader2 className="spin" size={42} /> : <UploadCloud size={42} />}
+          </div>
+          <h2>{loading ? "Analyzing your document" : "Drag and drop PDF upload"}</h2>
+          <p>{loading ? "NyayaAI is extracting clauses, risks, rights, dates, and translations." : "Drop a text-based PDF here or choose one from your computer."}</p>
+          <label className="file-btn">
+            Select PDF
+            <input
+              type="file"
+              accept="application/pdf,.pdf"
+              disabled={loading}
+              onChange={(event) => handleFile(event.target.files?.[0])}
+            />
+          </label>
+          {error && <div className="error-banner">{error}</div>}
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function AnalysisPage({ session, navigate }) {
+  const [activeLanguage, setActiveLanguage] = useState("english");
+  const [teenExplanation, setTeenExplanation] = useState("");
+  const [loadingTeen, setLoadingTeen] = useState(false);
+  const [error, setError] = useState("");
+
+  if (!session?.analysis) {
+    return <EmptyState navigate={navigate} message="Upload a PDF first to see the analysis." />;
+  }
+
+  const { analysis } = session;
+  const translations = analysis.translations || {};
+
+  const loadTeenExplanation = async () => {
+    setError("");
+    setLoadingTeen(true);
+    try {
+      const result = await explainLike15(session.document_id);
+      setTeenExplanation(result.explanation);
+    } catch (err) {
+      setError(err.message || "Could not generate a simpler explanation.");
+    } finally {
+      setLoadingTeen(false);
+    }
+  };
+
+  return (
+    <main className="app-shell">
+      <Navbar navigate={navigate} hasDocument />
+      <section className="page-header">
+        <div>
+          <button className="back-link" onClick={() => navigate("/")}>
+            <ArrowLeft size={16} /> Upload another
+          </button>
+          <h1>Document Analysis</h1>
+          <p>{session.filename} · {session.character_count?.toLocaleString()} extracted characters</p>
+        </div>
+        <button className="primary-btn" onClick={() => navigate("/chat")}>
+          <MessageCircle size={18} /> Chat with document
+        </button>
+      </section>
+
+      <section className="analysis-grid">
+        <SummaryPanel title="Document Summary" icon={<Brain size={20} />}>
+          <p>{analysis.executive_summary}</p>
+        </SummaryPanel>
+
+        <SummaryPanel title="Language Translation" icon={<Languages size={20} />}>
+          <div className="tabs">
+            <button className={activeLanguage === "english" ? "active" : ""} onClick={() => setActiveLanguage("english")}>English</button>
+            <button className={activeLanguage === "hindi" ? "active" : ""} onClick={() => setActiveLanguage("hindi")}>हिन्दी</button>
+            <button className={activeLanguage === "bengali" ? "active" : ""} onClick={() => setActiveLanguage("bengali")}>বাংলা</button>
+          </div>
+          <p className="translated-text">{translations[activeLanguage] || analysis.simplified_explanation}</p>
+        </SummaryPanel>
+      </section>
+
+      <section className="content-section">
+        <SectionTitle title="Important Clauses" />
+        <CardGrid items={analysis.important_clauses} empty="No important clauses were found." />
+      </section>
+
+      <section className="content-section">
+        <SectionTitle title="Risky Clauses" warning />
+        <CardGrid items={analysis.risky_clauses} variant="risk" empty="No risky clauses were highlighted." />
+      </section>
+
+      <section className="split-sections">
+        <ListPanel title="Citizen Rights" items={analysis.citizen_rights} />
+        <ListPanel title="Responsibilities" items={analysis.responsibilities} />
+        <ListPanel title="Important Dates" items={(analysis.important_dates || []).map((item) => typeof item === "string" ? item : `${item.date}: ${item.meaning}`)} />
+      </section>
+
+      <section className="teen-panel">
+        <div>
+          <h2>Explain Like I'm 15</h2>
+          <p>Turn the document into very simple everyday language.</p>
+        </div>
+        <button className="primary-btn" onClick={loadTeenExplanation} disabled={loadingTeen}>
+          {loadingTeen ? <Loader2 className="spin" size={18} /> : <Sparkles size={18} />}
+          Explain Like I'm 15
+        </button>
+        {teenExplanation && <p className="teen-output">{teenExplanation}</p>}
+        {error && <div className="error-banner">{error}</div>}
+      </section>
+
+      <p className="disclaimer">{analysis.disclaimer}</p>
+    </main>
+  );
+}
+
+function ChatPage({ session, chatHistory, setChatHistory, navigate }) {
+  const [message, setMessage] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  if (!session?.document_id) {
+    return <EmptyState navigate={navigate} message="Upload a legal PDF before starting a document chat." />;
+  }
+
+  const sendMessage = async (content = message) => {
+    const text = content.trim();
+    if (!text) return;
+
+    const nextHistory = [...chatHistory, { role: "user", content: text }];
+    setChatHistory(nextHistory);
+    setMessage("");
+    setLoading(true);
+    setError("");
+
+    try {
+      const result = await askQuestion(session.document_id, text, chatHistory);
+      setChatHistory([...nextHistory, { role: "assistant", content: result.answer }]);
+    } catch (err) {
+      setError(err.message || "NyayaAI could not answer right now.");
+      setChatHistory(nextHistory);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <main className="app-shell">
+      <Navbar navigate={navigate} hasDocument />
+      <section className="chat-layout">
+        <aside className="chat-side">
+          <button className="back-link" onClick={() => navigate("/analysis")}>
+            <ArrowLeft size={16} /> Back to analysis
+          </button>
+          <h1>AI Chat</h1>
+          <p>Ask about the uploaded document or general legal awareness.</p>
+          <div className="prompt-list">
+            {starterPrompts.map((prompt) => (
+              <button key={prompt} onClick={() => sendMessage(prompt)} disabled={loading}>
+                {prompt}
+              </button>
+            ))}
+          </div>
+        </aside>
+
+        <section className="chat-panel">
+          <div className="messages">
+            {chatHistory.length === 0 && (
+              <div className="assistant-empty">
+                <Bot size={28} />
+                <p>Ask what a clause means, what risks matter, or what rights the document mentions.</p>
+              </div>
+            )}
+            {chatHistory.map((item, index) => (
+              <div className={`message ${item.role}`} key={`${item.role}-${index}`}>
+                <p>{item.content}</p>
+              </div>
+            ))}
+            {loading && <div className="message assistant"><p>Thinking...</p></div>}
+          </div>
+          {error && <div className="error-banner">{error}</div>}
+          <form
+            className="chat-input"
+            onSubmit={(event) => {
+              event.preventDefault();
+              sendMessage();
+            }}
+          >
+            <input
+              value={message}
+              onChange={(event) => setMessage(event.target.value)}
+              placeholder="Ask NyayaAI about this document..."
+              disabled={loading}
+            />
+            <button className="primary-btn icon-btn" disabled={loading || !message.trim()} type="submit">
+              <Send size={18} />
+            </button>
+          </form>
+        </section>
+      </section>
+    </main>
+  );
+}
+
+function SummaryPanel({ title, icon, children }) {
+  return (
+    <article className="summary-panel">
+      <div className="panel-title">{icon}<h2>{title}</h2></div>
+      {children}
+    </article>
+  );
+}
+
+function SectionTitle({ title, warning }) {
+  return (
+    <div className="section-title">
+      {warning ? <AlertTriangle size={20} /> : <FileText size={20} />}
+      <h2>{title}</h2>
+    </div>
+  );
+}
+
+function CardGrid({ items = [], variant = "default", empty }) {
+  if (!items.length) return <p className="muted">{empty}</p>;
+  return (
+    <div className="card-grid">
+      {items.map((item, index) => (
+        <article className={`info-card ${variant}`} key={index}>
+          <h3>{item.title || item.date || `Item ${index + 1}`}</h3>
+          {item.risk_level && <span className="risk-pill">{item.risk_level}</span>}
+          <p>{item.explanation || item.meaning || item.source_hint || item}</p>
+          {item.source_hint && <small>{item.source_hint}</small>}
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function ListPanel({ title, items = [] }) {
+  return (
+    <article className="list-panel">
+      <h2>{title}</h2>
+      {items.length ? (
+        <ul>
+          {items.map((item, index) => <li key={index}>{item}</li>)}
+        </ul>
+      ) : (
+        <p className="muted">Nothing specific was found.</p>
+      )}
+    </article>
+  );
+}
+
+function EmptyState({ navigate, message }) {
+  return (
+    <main className="app-shell">
+      <Navbar navigate={navigate} hasDocument={false} />
+      <section className="empty-state">
+        <FileText size={42} />
+        <h1>No document loaded</h1>
+        <p>{message}</p>
+        <button className="primary-btn" onClick={() => navigate("/")}>Upload PDF</button>
+      </section>
+    </main>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<App />);
