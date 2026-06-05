@@ -2,7 +2,7 @@ import os
 import shutil
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -25,14 +25,25 @@ app = FastAPI(
     version="1.0.0",
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
+
+def allowed_frontend_origins() -> List[str]:
+    local_origins = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:3000",
         "http://127.0.0.1:3000",
-    ],
+    ]
+    production_origins = [
+        origin.strip()
+        for origin in os.getenv("FRONTEND_URL", "").split(",")
+        if origin.strip()
+    ]
+    return list(dict.fromkeys([*local_origins, *production_origins]))
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_frontend_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
