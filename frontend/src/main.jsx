@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { AlertTriangle, ArrowLeft, Bot, Brain, FileText, Languages, Loader2, MessageCircle, Scale, Send, ShieldCheck, Sparkles, UploadCloud } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Bot, Brain, FileText, Languages, Loader2, MessageCircle, Mic, Scale, Send, ShieldCheck, Sparkles, Square, UploadCloud, X } from "lucide-react";
 import { analyzePdf, askQuestion, explainLike15 } from "./services/api";
 import "./styles.css";
 
@@ -249,10 +249,13 @@ function ChatPage({ session, chatHistory, setChatHistory, navigate }) {
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-
-  if (!session?.document_id) {
-    return <EmptyState navigate={navigate} message="Upload a legal PDF before starting a document chat." />;
-  }
+  const [voiceState, setVoiceState] = useState("idle");
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [cancelArmed, setCancelArmed] = useState(false);
+  const recognitionRef = useRef(null);
+  const timerRef = useRef(null);
+  const pointerRef = useRef({ x: 0, startedAt: 0 });
+  const cancelledRef = useRef(false);
 
   const sendMessage = async (content = message) => {
     const text = content.trim();
@@ -274,6 +277,200 @@ function ChatPage({ session, chatHistory, setChatHistory, navigate }) {
       setLoading(false);
     }
   };
+
+  const clearRecordingTimer = () => {
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  const resetVoiceRecorder = () => {
+    clearRecordingTimer();
+    recognitionRef.current = null;
+    setVoiceState("idle");
+    setRecordingSeconds(0);
+    setCancelArmed(false);
+  };
+
+  const voiceErrorMessage = (code) => {
+    if (code === "not-allowed" || code === "service-not-allowed") {
+      return "Microphone access was blocked. Allow microphone access in your browser and try again.";
+    }
+    if (code === "no-speech") {
+      return "I couldn't hear any speech. Please try recording again.";
+    }
+    if (code === "audio-capture") {
+      return "No microphone was found. Check your microphone and try again.";
+    }
+    if (code === "network") {
+      return "The browser could not reach its speech service. Check your internet connection and try Chrome or Edge.";
+    }
+    if (code === "language-not-supported") {
+      return "Your browser does not support speech recognition for its current language. Try Chrome or Edge with English (India).";
+    }
+    return "Voice recognition failed. Please try again or type your question.";
+  };
+
+  const microphoneAccessError = (errorName) => {
+    if (errorName === "NotAllowedError" || errorName === "SecurityError") {
+      return "Microphone access was blocked. Click the site permissions icon, allow microphone access, then try again.";
+    }
+    if (errorName === "NotFoundError") {
+      return "No microphone was found. Connect or enable a microphone and try again.";
+    }
+    if (errorName === "NotReadableError" || errorName === "AbortError") {
+      return "Your microphone is busy or unavailable. Close other apps using it and try again.";
+    }
+    return "The microphone could not start. Check your browser and Windows microphone permissions.";
+  };
+
+  const startVoiceRecording = async () => {
+    if (loading || voiceState !== "idle") return;
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setError("Voice messages are not supported in this browser. Try the latest Chrome or Edge.");
+      return;
+    }
+
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setError("Microphone access requires HTTPS or localhost. Open NyayaAI in Chrome or Edge using localhost.");
+      return;
+    }
+
+    setError("");
+    setVoiceState("starting");
+    cancelledRef.current = false;
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+    } catch (error) {
+      setVoiceState("idle");
+      setError(microphoneAccessError(error?.name));
+      return;
+    }
+
+    let transcript = "";
+    const recognition = new SpeechRecognition();
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.lang = ["en-IN", "hi-IN", "bn-IN"].includes(navigator.language)
+      ? navigator.language
+      : "en-IN";
+
+    recognition.onstart = () => {
+      setVoiceState("recording");
+      setRecordingSeconds(0);
+      const startedAt = Date.now();
+      clearRecordingTimer();
+      timerRef.current = window.setInterval(() => {
+        setRecordingSeconds(Math.floor((Date.now() - startedAt) / 1000));
+      }, 250);
+    };
+
+    recognition.onresult = (event) => {
+      transcript = Array.from(event.results)
+        .map((result) => result[0]?.transcript || "")
+        .join(" ")
+        .trim();
+    };
+
+    recognition.onerror = (event) => {
+      if (cancelledRef.current || event.error === "aborted") return;
+      setError(voiceErrorMessage(event.error));
+      cancelledRef.current = true;
+      resetVoiceRecorder();
+    };
+
+    recognition.onend = () => {
+      clearRecordingTimer();
+      recognitionRef.current = null;
+
+      if (cancelledRef.current) {
+        resetVoiceRecorder();
+        return;
+      }
+
+      const spokenText = transcript.trim();
+      if (!spokenText) {
+        setError("I couldn't hear any speech. Please try recording again.");
+        resetVoiceRecorder();
+        return;
+      }
+
+      setVoiceState("transcribing");
+      setRecordingSeconds(0);
+      window.setTimeout(() => {
+        setVoiceState("idle");
+        sendMessage(spokenText);
+      }, 350);
+    };
+
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+    } catch {
+      resetVoiceRecorder();
+      setError("The microphone could not start. Please try again.");
+    }
+  };
+
+  const stopVoiceRecording = () => {
+    if (!recognitionRef.current) return;
+    clearRecordingTimer();
+    setVoiceState("transcribing");
+    recognitionRef.current.stop();
+  };
+
+  const cancelVoiceRecording = () => {
+    cancelledRef.current = true;
+    clearRecordingTimer();
+    recognitionRef.current?.abort();
+    resetVoiceRecorder();
+  };
+
+  const handleMicPointerDown = (event) => {
+    event.preventDefault();
+    pointerRef.current = { x: event.clientX, startedAt: Date.now() };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    startVoiceRecording();
+  };
+
+  const handleMicPointerMove = (event) => {
+    if (!recognitionRef.current) return;
+    setCancelArmed(event.clientX - pointerRef.current.x < -90);
+  };
+
+  const handleMicPointerUp = (event) => {
+    if (!recognitionRef.current) return;
+    const heldFor = Date.now() - pointerRef.current.startedAt;
+    const slidLeft = event.clientX - pointerRef.current.x < -90;
+
+    if (slidLeft) {
+      cancelVoiceRecording();
+    } else if (heldFor >= 500) {
+      stopVoiceRecording();
+    }
+    setCancelArmed(false);
+  };
+
+  useEffect(() => () => {
+    cancelledRef.current = true;
+    recognitionRef.current?.abort();
+    clearRecordingTimer();
+  }, []);
+
+  const formatRecordingTime = (seconds) => {
+    const minutes = Math.floor(seconds / 60).toString().padStart(2, "0");
+    const remainingSeconds = (seconds % 60).toString().padStart(2, "0");
+    return `${minutes}:${remainingSeconds}`;
+  };
+
+  if (!session?.document_id) {
+    return <EmptyState navigate={navigate} message="Upload a legal PDF before starting a document chat." />;
+  }
 
   return (
     <main className="app-shell">
@@ -311,21 +508,56 @@ function ChatPage({ session, chatHistory, setChatHistory, navigate }) {
           </div>
           {error && <div className="error-banner">{error}</div>}
           <form
-            className="chat-input"
+            className={`chat-input ${voiceState === "recording" ? "is-recording" : ""}`}
             onSubmit={(event) => {
               event.preventDefault();
               sendMessage();
             }}
           >
-            <input
-              value={message}
-              onChange={(event) => setMessage(event.target.value)}
-              placeholder="Ask NyayaAI about this document..."
-              disabled={loading}
-            />
-            <button className="primary-btn icon-btn" disabled={loading || !message.trim()} type="submit">
-              <Send size={18} />
-            </button>
+            {voiceState === "recording" ? (
+              <div className={`voice-recording ${cancelArmed ? "cancel-armed" : ""}`}>
+                <span className="recording-dot" />
+                <strong>{formatRecordingTime(recordingSeconds)}</strong>
+                <span className="voice-wave" aria-hidden="true">
+                  {Array.from({ length: 12 }).map((_, index) => <i key={index} />)}
+                </span>
+                <span className="slide-hint">{cancelArmed ? "Release to cancel" : "Slide left to cancel"}</span>
+                <button type="button" className="cancel-recording" onClick={cancelVoiceRecording} aria-label="Cancel voice recording">
+                  <X size={18} /> Cancel
+                </button>
+              </div>
+            ) : (
+              <input
+                value={message}
+                onChange={(event) => setMessage(event.target.value)}
+                placeholder={voiceState === "starting" ? "Requesting microphone access..." : voiceState === "transcribing" ? "Converting speech to text..." : "Ask NyayaAI about this document..."}
+                disabled={loading || voiceState === "starting" || voiceState === "transcribing"}
+              />
+            )}
+
+            {message.trim() && voiceState === "idle" ? (
+              <button className="primary-btn icon-btn input-action" disabled={loading} type="submit" aria-label="Send message" title="Send message">
+                <Send size={18} />
+              </button>
+            ) : voiceState === "starting" || voiceState === "transcribing" ? (
+              <button className="primary-btn icon-btn input-action" disabled type="button" aria-label={voiceState === "starting" ? "Requesting microphone access" : "Converting speech to text"}>
+                <Loader2 className="spin" size={19} />
+              </button>
+            ) : (
+              <button
+                className={`primary-btn icon-btn input-action ${voiceState === "recording" ? "recording-button" : "microphone-button"}`}
+                disabled={loading}
+                type="button"
+                onPointerDown={voiceState === "recording" ? stopVoiceRecording : handleMicPointerDown}
+                onPointerMove={handleMicPointerMove}
+                onPointerUp={handleMicPointerUp}
+                onPointerCancel={cancelVoiceRecording}
+                aria-label={voiceState === "recording" ? "Stop recording" : "Record voice message"}
+                title={voiceState === "recording" ? "Stop recording" : "Tap to record, tap again to send, or hold and release"}
+              >
+                {voiceState === "recording" ? <Square size={17} fill="currentColor" /> : <Mic size={20} />}
+              </button>
+            )}
           </form>
         </section>
       </section>
